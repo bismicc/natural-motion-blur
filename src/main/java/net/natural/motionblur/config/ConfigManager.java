@@ -173,7 +173,7 @@ public class ConfigManager {
                                         .append(Component.literal("In OBS, add a new Source and select 'Spout2 Capture'\n").withStyle(s -> s.withColor(0x5599FF)))
                                         .append(Component.literal("4. ").withStyle(s -> s.withColor(0x5599FF).withBold(true)))
                                         .append(Component.literal("Enable this option - the feed should appear in OBS automatically\n\n").withStyle(s -> s.withColor(0x5599FF)))
-                                        .append(Component.literal("⚠ Disclaimer\n").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
+                                        .append(Component.literal("Disclaimer\n").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
                                         .append(Component.literal("Since this runs an additional frame blending layer for the OBS output, follow either of these rules for ideal results:\n\n").withStyle(s -> s.withColor(0xFF5555)))
                                         .append(Component.literal("A. ").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
                                         .append(Component.literal("Turn off motion blur and play at any FPS setting\n").withStyle(s -> s.withColor(0xFF5555)))
