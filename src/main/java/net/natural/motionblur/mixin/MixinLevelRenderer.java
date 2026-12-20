@@ -11,6 +11,7 @@ import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.natural.motionblur.NaturalMotionBlurMod;
 import net.natural.motionblur.ShaderManager;
 import net.natural.motionblur.recording.RecordingShaderManager;
 import net.natural.motionblur.config.ConfigEntries;
@@ -44,7 +45,7 @@ public class MixinLevelRenderer {
 
         ConfigEntries config = ConfigManager.getConfig();
         boolean blurActive = config.enabled && config.getEffectiveMotionBlurStrength() != 0.0f;
-        boolean recordingActive = config.recordingOverlayEnabled;
+        boolean recordingActive = config.recordingOverlayEnabled && !NaturalMotionBlurMod.isVulkanModLoaded();
         boolean needsVelocityState = blurActive && config.usesVelocityBlur();
 
         double cx = cameraState.pos.x();
@@ -128,12 +129,13 @@ public class MixinLevelRenderer {
     private void naturalMotionBlur$onRenderLevelTail(GraphicsResourceAllocator resourceAllocator, DeltaTracker deltaTracker, boolean renderOutline, CameraRenderState cameraState, Matrix4fc modelViewMatrix, GpuBufferSlice terrainFog, Vector4f fogColor, boolean shouldRenderSky, ChunkSectionsToRender chunkSectionsToRender, CallbackInfo ci) {
         ConfigEntries config = ConfigManager.getConfig();
         boolean specialSingleBlur = naturalMotionBlur$shouldUseSpecialSingleBlur();
+        ConfigEntries.BlurAlgorithm algorithm = config.getEffectiveBlurAlgorithm();
 
-        if (config.blurAlgorithm == ConfigEntries.BlurAlgorithm.HYBRID_BLENDING) {
+        if (algorithm == ConfigEntries.BlurAlgorithm.HYBRID_BLENDING) {
             if (!specialSingleBlur) {
                 ShaderManager.applyPostRenderVelocityOnly();
             }
-        } else if (config.blurAlgorithm == ConfigEntries.BlurAlgorithm.VELOCITY_BASED && !specialSingleBlur) {
+        } else if (algorithm == ConfigEntries.BlurAlgorithm.VELOCITY_BASED && !specialSingleBlur) {
             ShaderManager.applyPostRenderVelocityOnly();
         }
     }

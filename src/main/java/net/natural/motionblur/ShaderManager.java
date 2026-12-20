@@ -1,63 +1,40 @@
 package net.natural.motionblur;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.Std140Builder;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
-import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.LevelTargetBundle;
-import net.minecraft.client.renderer.PostChain;
-import net.minecraft.client.renderer.PostPass;
-import net.minecraft.resources.Identifier;
 import net.natural.motionblur.config.ConfigEntries;
 import net.natural.motionblur.config.ConfigManager;
-import net.natural.motionblur.mixin.PostChainAccessor;
-import net.natural.motionblur.mixin.PostPassAccessor;
-import net.natural.motionblur.mixin.ShaderManagerAccessor;
 import net.natural.motionblur.shader.BlurStrengthCalculator;
 import net.natural.motionblur.shader.CameraState;
 import net.natural.motionblur.shader.FrameBlendingManager;
 import net.natural.motionblur.shader.FrameTimer;
-import net.natural.motionblur.util.ManagedUniformBuffer;
+import net.natural.motionblur.shader.VelocityBlurRenderer;
 import org.joml.Matrix4f;
-
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 public class ShaderManager {
 
-    private static final FrameTimer             frameTimer   = new FrameTimer();
-    private static final CameraState            cameraState  = new CameraState();
+    private static final FrameTimer frameTimer = new FrameTimer();
+    private static final CameraState cameraState = new CameraState();
     private static final BlurStrengthCalculator strengthCalc = new BlurStrengthCalculator();
 
     private static GraphicsResourceAllocator frameAllocator = null;
     private static boolean deferredTemporalBlurApplied = false;
 
-    private static PostChain cachedPreProcessor  = null;
-    private static PostChain cachedF5Processor   = null;
-    private static PostChain cachedPostProcessor = null;
-    private static final Set<String> loadErrorLogged = new HashSet<>();
-
-    private static final int UBO_SIZE = 304;
-    private static final ManagedUniformBuffer preEntityUBO  = new ManagedUniformBuffer("PreEntityBlurUniforms",  UBO_SIZE);
-    private static final ManagedUniformBuffer f5EntityUBO   = new ManagedUniformBuffer("PreEntityBlurUniforms",  UBO_SIZE);
-    private static final ManagedUniformBuffer postRenderUBO = new ManagedUniformBuffer("PostRenderBlurUniforms", UBO_SIZE);
-
     private enum BlurPass { NORMAL_PRE, SPECIAL_F5, NORMAL_POST }
 
     public static void captureAllocator(GraphicsResourceAllocator allocator) { frameAllocator = allocator; }
     public static void clearFrameAllocator() { frameAllocator = null; }
+
     public static void beginFrame() {
         frameTimer.beginFrame();
         deferredTemporalBlurApplied = false;
     }
+
     public static float getCurrentFPS() { return frameTimer.getFPS(); }
+
     public static void invalidate() {
-        preEntityUBO.reset();
-        f5EntityUBO.reset();
-        postRenderUBO.reset();
+        deferredTemporalBlurApplied = false;
         FrameBlendingManager.invalidate();
     }
 
@@ -73,6 +50,9 @@ public class ShaderManager {
 
     public static void applyDeferredTemporalBlur() {
         if (deferredTemporalBlurApplied || frameAllocator == null || !shouldRun()) return;
+
+        // Temporal passes remain on the OpenGL post chain path
+        if (NaturalMotionBlurMod.isVulkanModLoaded()) return;
 
         ConfigEntries config = ConfigManager.getConfig();
         switch (config.blurAlgorithm) {
@@ -103,48 +83,35 @@ public class ShaderManager {
         if (frameAllocator == null) return;
 
         ConfigEntries config = ConfigManager.getConfig();
-        Minecraft     client = Minecraft.getInstance();
+        Minecraft client = Minecraft.getInstance();
+        ConfigEntries.BlurAlgorithm algorithm = config.getEffectiveBlurAlgorithm();
 
-        // Accumulation Blur
+        // Temporal algorithms skip the pre-entity velocity pass on OpenGL
         if (includeTemporal) {
-            if (config.blurAlgorithm == ConfigEntries.BlurAlgorithm.FRAME_BLENDING) {return;}
-            if (config.blurAlgorithm == ConfigEntries.BlurAlgorithm.ACCUMULATION_MAX) {return;}
-            if (config.blurAlgorithm == ConfigEntries.BlurAlgorithm.ACCUMULATION_MIX) {return;}
-        } else if (!config.usesVelocityBlur()) {return;}
+            if (algorithm == ConfigEntries.BlurAlgorithm.FRAME_BLENDING) return;
+            if (algorithm == ConfigEntries.BlurAlgorithm.ACCUMULATION_MAX) return;
+            if (algorithm == ConfigEntries.BlurAlgorithm.ACCUMULATION_MIX) return;
+        } else if (!config.usesVelocityBlur()) {
+            return;
+        }
 
-        // Velocity Blur
         BlurStrengthCalculator.Result blur = calculateVelocityBlur(config);
-        float viewW = client.getMainRenderTarget().width;
-        float viewH = client.getMainRenderTarget().height;
-        int   profile = config.blurProfile.ordinal();
+        RenderTarget target = client.getMainRenderTarget();
+        int profile = config.blurProfile.ordinal();
 
         switch (pass) {
-            case NORMAL_PRE -> {
-                PostChain p = getPreProcessor(client);
-                if (p != null) {
-                    writeAndRun(p, "PreEntityBlurUniforms", preEntityUBO, blur.strength(), viewW, viewH, profile, blur.sampleAmount(), client);
-                }
-            }
-            case SPECIAL_F5 -> {
-                PostChain p = getF5Processor(client);
-                if (p != null) {
-                    writeAndRun(p, "PreEntityBlurUniforms", f5EntityUBO, blur.strength(), viewW, viewH, profile, blur.sampleAmount(), client);
-                }
-            }
-            case NORMAL_POST -> {
-                PostChain p = getPostProcessor(client);
-                if (p != null) {
-                    writeAndRun(p, "PostRenderBlurUniforms", postRenderUBO, blur.strength(), viewW, viewH, profile, blur.sampleAmount(), client);
-                }
-                if (includeTemporal && config.blurAlgorithm == ConfigEntries.BlurAlgorithm.HYBRID_BLENDING) {
-                    applyFrameBlendingInternal();
-                }
-            }
+            case NORMAL_PRE -> VelocityBlurRenderer.applyPreEntity(
+                    target, frameAllocator, cameraState, blur.strength(), blur.sampleAmount(), profile);
+            case SPECIAL_F5 -> VelocityBlurRenderer.applyF5EntityRide(
+                    target, frameAllocator, cameraState, blur.strength(), blur.sampleAmount(), profile);
+            case NORMAL_POST -> VelocityBlurRenderer.applyPostRender(
+                    target, frameAllocator, cameraState, blur.strength(), blur.sampleAmount(), profile);
         }
     }
 
     private static void applyFrameBlendingInternal() {
         if (frameAllocator == null) return;
+        if (NaturalMotionBlurMod.isVulkanModLoaded()) return;
         ConfigEntries config = ConfigManager.getConfig();
         FrameBlendingManager.applyFrameBlending(
                 frameAllocator,
@@ -157,7 +124,7 @@ public class ShaderManager {
         float fps = frameTimer.getFPS();
         int refreshRate = frameTimer.getRefreshRate();
 
-        if (config.blurAlgorithm == ConfigEntries.BlurAlgorithm.HYBRID_BLENDING) {
+        if (config.getEffectiveBlurAlgorithm() == ConfigEntries.BlurAlgorithm.HYBRID_BLENDING) {
             float fillerStrength = FrameBlendingManager.getHybridVelocityStrength(
                     fps, refreshRate, config.getEffectiveMotionBlurStrength());
             int sampleAmount = Math.max(100, Math.round(100.0f * fillerStrength));
@@ -169,80 +136,5 @@ public class ShaderManager {
                 fps,
                 refreshRate,
                 config.refreshRateScaling && config.allowsRefreshRateScaling());
-    }
-
-    // Shader cache
-
-    private static PostChain getPreProcessor(Minecraft client) {
-        PostChain result = loadProcessor(client, "velocity_pre", "pre-entity");
-        if (result == null) { cachedPreProcessor = null; return null; }
-        if (result != cachedPreProcessor) cachedPreProcessor = result;
-        return cachedPreProcessor;
-    }
-
-    private static PostChain getF5Processor(Minecraft client) {
-        PostChain result = loadProcessor(client, "velocity_f5", "F5/entity-riding");
-        if (result == null) { cachedF5Processor = null; return null; }
-        if (result != cachedF5Processor) cachedF5Processor = result;
-        return cachedF5Processor;
-    }
-
-    private static PostChain getPostProcessor(Minecraft client) {
-        PostChain result = loadProcessor(client, "velocity_post", "post-render");
-        if (result == null) { cachedPostProcessor = null; return null; }
-        if (result != cachedPostProcessor) cachedPostProcessor = result;
-        return cachedPostProcessor;
-    }
-
-    private static PostChain loadProcessor(Minecraft client, String shaderName, String displayName) {
-        try {
-            net.minecraft.client.renderer.ShaderManager.CompilationCache cache =
-                    ((ShaderManagerAccessor) client.getShaderManager()).getCompilationCache();
-            if (cache == null) return null;
-            PostChain chain = cache.getOrLoadPostChain(
-                    Identifier.fromNamespaceAndPath(NaturalMotionBlurMod.ID, shaderName),
-                    LevelTargetBundle.MAIN_TARGETS);
-            loadErrorLogged.remove(shaderName);
-            return chain;
-        } catch (Exception e) {
-            if (loadErrorLogged.add(shaderName))
-                System.err.println("[NaturalMotionBlur] Failed to load " + displayName + " shader: " + e.getMessage());
-            return null;
-        }
-    }
-
-    // UBO writing
-
-    private static void writeAndRun(PostChain processor, String uboKey, ManagedUniformBuffer managedUBO, float blendFactor, float viewW, float viewH, int blurProfile, int sampleAmount, Minecraft client) {
-        List<PostPass> passes = ((PostChainAccessor) processor).getPasses();
-        if (passes.isEmpty()) return;
-
-        Map<String, GpuBuffer> uniformBuffers = ((PostPassAccessor) passes.getFirst()).getCustomUniforms();
-        if (!uniformBuffers.containsKey(uboKey)) return;
-
-        // Replace the shader loader's placeholder buffer with ours and close the old one
-        GpuBuffer ubo = managedUBO.put(processor, uniformBuffers, uboKey);
-
-        try {
-            // Write uniforms in std140 order - must match the GLSL block declaration
-            try (GpuBuffer.MappedView view = RenderSystem.getDevice().createCommandEncoder().mapBuffer(ubo, false, true)) {
-                Std140Builder b = Std140Builder.intoBuffer(view.data());
-                b.putMat4f(cameraState.getMvInverse());
-                b.putMat4f(cameraState.getProjInverse());
-                b.putMat4f(cameraState.getPrevModelView());
-                b.putMat4f(cameraState.getPrevProjection());
-                b.putVec3(cameraState.getDx(), cameraState.getDy(), cameraState.getDz());
-                b.putVec2(viewW, viewH);
-                b.putFloat(blendFactor);
-                b.putInt(sampleAmount);
-                b.putInt(blurProfile);
-                b.putInt(1);
-            }
-
-            processor.process(client.getMainRenderTarget(), frameAllocator);
-        } catch (RuntimeException e) {
-            if (managedUBO.resetIfClosed(e)) return;
-            throw e;
-        }
     }
 }

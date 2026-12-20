@@ -15,6 +15,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.natural.motionblur.NaturalMotionBlurMod;
 import net.natural.motionblur.recording.RecordingShaderManager;
 import org.apache.commons.io.FileUtils;
 
@@ -42,6 +43,11 @@ public class ConfigManager {
     // Config Screen Interface
     public static Screen createConfigScreen(Screen parent) {
         ConfigEntries cfg = getConfig();
+        boolean vulkanMod = NaturalMotionBlurMod.isVulkanModLoaded();
+        if (vulkanMod) {
+            cfg.blurAlgorithm = ConfigEntries.BlurAlgorithm.VELOCITY_BASED;
+            cfg.recordingOverlayEnabled = false;
+        }
         boolean[] scalingAvailable = {cfg.allowsRefreshRateScaling()};
         boolean[] scalingPreference = {cfg.refreshRateScaling};
 
@@ -94,9 +100,7 @@ public class ConfigManager {
                 .available(cfg.usesVelocityBlur())
                 .build();
 
-        var algorithmOption = Option.<ConfigEntries.BlurAlgorithm>createBuilder()
-                .name(Component.literal("Blur Algorithm"))
-                .description(OptionDescription.of(Component.empty()
+        var algorithmDescription = Component.empty()
                         .append(Component.literal("Changes how motion blur is rendered.\n\n"))
                         .append(Component.literal("Velocity Based").withStyle(style -> style.withColor(0x5599FF).withBold(true))).append(Component.literal(" (Recommended)").withStyle(style -> style.withColor(0xAAAAAA)))
                         .append(Component.literal("\nUses velocity information to blur in the direction of movement. This is the only blur option with no increase in perceived input lag.\n"))
@@ -112,7 +116,16 @@ public class ConfigManager {
                         .append(Component.literal("Matches LABYMOD MIX, LUNAR V1, BLC 2.0.\n\n").withStyle(style -> style.withColor(0xAAAAAA).withItalic(true)))
                         .append(Component.literal("Accumulation MIX").withStyle(style -> style.withColor(0xFF5555).withBold(true)))
                         .append(Component.literal("\nCreates a blur trail with even brightness.\n"))
-                        .append(Component.literal("Matches LABYMOD MAX, LUNAR V2/V3, BLC 3.0/Badlion.").withStyle(style -> style.withColor(0xAAAAAA).withItalic(true)))))
+                        .append(Component.literal("Matches LABYMOD MAX, LUNAR V2/V3, BLC 3.0/Badlion.").withStyle(style -> style.withColor(0xAAAAAA).withItalic(true)));
+        if (vulkanMod) {
+            algorithmDescription
+                    .append(Component.literal("\n\nVulkanMod detected\n").withStyle(style -> style.withColor(0xFFAA00).withBold(true)))
+                    .append(Component.literal("Only Velocity Based blur is available with VulkanMod. Temporal blur algorithms need OpenGL post-processing, so they are disabled and fall back to velocity blur.").withStyle(style -> style.withColor(0xFFAA00)));
+        }
+
+        var algorithmOption = Option.<ConfigEntries.BlurAlgorithm>createBuilder()
+                .name(Component.literal("Blur Algorithm"))
+                .description(OptionDescription.of(algorithmDescription))
                 .binding(ConfigEntries.BlurAlgorithm.VELOCITY_BASED, () -> cfg.blurAlgorithm, newValue -> cfg.blurAlgorithm = newValue)
                 .listener((opt, newValue) -> {
                     boolean showScaling = newValue == ConfigEntries.BlurAlgorithm.VELOCITY_BASED;
@@ -139,6 +152,7 @@ public class ConfigManager {
                             case ACCUMULATION_MAX -> Component.literal("Accumulation MAX").withStyle(s -> s.withColor(0xFF5555));
                             case ACCUMULATION_MIX -> Component.literal("Accumulation MIX").withStyle(s -> s.withColor(0xFF5555));
                         }))
+                .available(!vulkanMod)
                 .build();
 
         return YetAnotherConfigLib.createBuilder()
@@ -173,19 +187,22 @@ public class ConfigManager {
                                         .append(Component.literal("In OBS, add a new Source and select 'Spout2 Capture'\n").withStyle(s -> s.withColor(0x5599FF)))
                                         .append(Component.literal("4. ").withStyle(s -> s.withColor(0x5599FF).withBold(true)))
                                         .append(Component.literal("Enable this option - the feed should appear in OBS automatically\n\n").withStyle(s -> s.withColor(0x5599FF)))
-                                        .append(Component.literal("⚠ Disclaimer\n").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
+                                        .append(Component.literal("Disclaimer\n").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
                                         .append(Component.literal("Since this runs an additional frame blending layer for the OBS output, follow either of these rules for ideal results:\n\n").withStyle(s -> s.withColor(0xFF5555)))
                                         .append(Component.literal("A. ").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
                                         .append(Component.literal("Turn off motion blur and play at any FPS setting\n").withStyle(s -> s.withColor(0xFF5555)))
                                         .append(Component.literal("B. ").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
                                         .append(Component.literal("Turn on any motion blur and limit FPS to your monitor's refresh rate\n").withStyle(s -> s.withColor(0xFF5555)))
                                         .append(Component.literal("C. ").withStyle(s -> s.withColor(0xFF5555).withBold(true)))
-                                        .append(Component.literal("Turn on velocity blur, turn off refresh rate scaling and play at any FPS setting").withStyle(s -> s.withColor(0xFF5555)))))
-                                .binding(false, () -> cfg.recordingOverlayEnabled, newVal -> {
-                                    cfg.recordingOverlayEnabled = newVal;
-                                    if (!newVal) RecordingShaderManager.destroy();
+                                        .append(Component.literal("Turn on velocity blur, turn off refresh rate scaling and play at any FPS setting").withStyle(s -> s.withColor(0xFF5555)))
+                                        .append(vulkanMod ? Component.literal("\n\nUnavailable with VulkanMod\n").withStyle(s -> s.withColor(0xFFAA00).withBold(true))
+                                                .append(Component.literal("OBS Spout output uses OpenGL post-processing and OpenGL texture access, so it is disabled with VulkanMod.").withStyle(s -> s.withColor(0xFFAA00))) : Component.empty())))
+                                .binding(false, () -> !vulkanMod && cfg.recordingOverlayEnabled, newVal -> {
+                                    cfg.recordingOverlayEnabled = !vulkanMod && newVal;
+                                    if (!cfg.recordingOverlayEnabled) RecordingShaderManager.destroy();
                                 })
                                 .controller(opt -> BooleanControllerBuilder.create(opt).coloured(true))
+                                .available(!vulkanMod)
                                 .build())
 
                         .option(Option.<Integer>createBuilder()
@@ -194,6 +211,7 @@ public class ConfigManager {
                                         FPS target for the Spout recording output.""")))
                                 .binding(60, () -> cfg.recordingOverlayTargetFPS, newVal -> cfg.recordingOverlayTargetFPS = newVal)
                                 .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(24, 240).step(1))
+                                .available(!vulkanMod)
                                 .build())
 
                         .build())

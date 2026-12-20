@@ -78,10 +78,18 @@ public class RecordingShaderManager {
     private static boolean glfwHandleResolved      = false;
 
     public static void captureAllocator(GraphicsResourceAllocator allocator) {
+        if (NaturalMotionBlurMod.isVulkanModLoaded()) {
+            savedAllocator = null;
+            return;
+        }
         savedAllocator = allocator;
     }
 
     public static void captureFinalFrameAndPresent() {
+        if (NaturalMotionBlurMod.isVulkanModLoaded()) {
+            savedAllocator = null;
+            return;
+        }
         ConfigEntries cfg = ConfigManager.getConfig();
         if (!cfg.recordingOverlayEnabled) {
             savedAllocator = null;

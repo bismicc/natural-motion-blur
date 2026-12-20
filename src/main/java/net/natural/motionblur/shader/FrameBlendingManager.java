@@ -80,6 +80,7 @@ public class FrameBlendingManager {
     private static final Set<String> loadErrorLogged = new HashSet<>();
 
     public static void applyFrameBlending(GraphicsResourceAllocator allocator, float fps, int refreshRate, float strength) {
+        if (NaturalMotionBlurMod.isVulkanModLoaded()) return;
         Minecraft client = Minecraft.getInstance();
         RenderTarget main = client.getMainRenderTarget();
         updateSmoothedFPS(fps);
@@ -320,6 +321,7 @@ public class FrameBlendingManager {
     // Accumulation MAX/MIX
     private static void applyAccumulationInternal(GraphicsResourceAllocator allocator,
                                                   float strength, String shaderName, boolean isMax) {
+        if (NaturalMotionBlurMod.isVulkanModLoaded()) return;
         Minecraft client = Minecraft.getInstance();
         RenderTarget main = client.getMainRenderTarget();
         ensureTargets(main.width, main.height);
