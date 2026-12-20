@@ -768,7 +768,7 @@ public class RecordingShaderManager {
 
     private static GpuTextureView getTextureView(Minecraft mc, Identifier textureId) {
         try {
-            return mc.getTextureManager().getTexture(textureId).getTextureView();
+            return mc.getTextureManager().getTexture(textureId).textureView();
         } catch (Throwable ignored) {
         }
         return null;

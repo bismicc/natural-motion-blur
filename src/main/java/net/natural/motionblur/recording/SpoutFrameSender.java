@@ -81,12 +81,12 @@ public final class SpoutFrameSender {
             slot.inFlight = true;
 
             RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(
-                    texture, slot.buffer, 0L,
-                    () -> {
-                        slot.inFlight = false;
-                        slot.ready = true;
-                    },
-                    0, 0, 0, width, height);
+                    texture, slot.buffer, 0L, 0,
+                    0, 0, width, height);
+            RenderSystem.queueFencedTask(() -> {
+                slot.inFlight = false;
+                slot.ready = true;
+            });
         } catch (Throwable t) {
             slot.inFlight = false;
             slot.ready = false;

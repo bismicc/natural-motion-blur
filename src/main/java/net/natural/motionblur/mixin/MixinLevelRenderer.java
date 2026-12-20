@@ -2,6 +2,7 @@ package net.natural.motionblur.mixin;
 
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -9,7 +10,9 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LevelTargetBundle;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
+import net.minecraft.client.renderer.chunk.ChunkSectionsToRender.ImprovedFogTextures;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.natural.motionblur.ShaderManager;
@@ -18,7 +21,6 @@ import net.natural.motionblur.config.ConfigManager;
 import net.natural.motionblur.recording.RecordingShaderManager;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
-import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -39,8 +41,10 @@ public class MixinLevelRenderer {
     @Shadow
     private void executeClassicTransparency(
             ChunkSectionsToRender chunkSectionsToRender,
+            ImprovedFogTextures improvedFogTextures,
             FeatureRenderDispatcher.PreparedFrame featureFrame,
-            RenderPass renderPass) {
+            RenderPass renderPass,
+            boolean hasWaterMask) {
         throw new AssertionError();
     }
 
@@ -52,14 +56,19 @@ public class MixinLevelRenderer {
     @Unique private boolean previousFrameReady = false;
     @Unique private boolean naturalMotionBlur$mainPassSplit = false;
     @Unique private boolean naturalMotionBlur$insideClassicTransparencyReplacement = false;
+    @Unique private boolean naturalMotionBlur$insideBlitSkyPass = false;
     @Unique private RenderPass naturalMotionBlur$closedTerrainPass = null;
+
+    @Shadow
+    private void blitSky(RenderPass renderPass, GpuSampler nearestSampler) {
+        throw new AssertionError();
+    }
 
     @Inject(method = "render", at = @At("HEAD"))
     private void onRenderHead(
             GraphicsResourceAllocator resourceAllocator,
             boolean renderOutline, CameraRenderState cameraState,
-            GpuBufferSlice terrainFog, Vector4f fogColor,
-            boolean shouldRenderSky, boolean consistentDepthRequired, CallbackInfo ci) {
+            GpuBufferSlice terrainFog, boolean consistentDepthRequired, CallbackInfo ci) {
 
         naturalMotionBlur$mainPassSplit = false;
         naturalMotionBlur$closedTerrainPass = null;
@@ -166,6 +175,7 @@ public class MixinLevelRenderer {
                 .createCommandEncoder()
                 .createRenderPass(
                         () -> "NaturalMotionBlur / Solid features",
+                        RenderPassLayouts.COLOR_DEPTH,
                         mainTarget.getColorTextureView(),
                         Optional.empty(),
                         mainTarget.getDepthTextureView(),
@@ -175,11 +185,45 @@ public class MixinLevelRenderer {
         }
     }
 
+    @Inject(method = "blitSky", at = @At("HEAD"), cancellable = true)
+    private void naturalMotionBlur$blitSkyAfterSplit(
+            RenderPass closedTerrainPass,
+            GpuSampler nearestSampler,
+            CallbackInfo ci) {
+
+        if (naturalMotionBlur$insideBlitSkyPass
+                || !naturalMotionBlur$mainPassSplit
+                || closedTerrainPass != naturalMotionBlur$closedTerrainPass) {
+            return;
+        }
+
+        RenderTarget mainTarget = this.targets.main.get();
+        assert mainTarget.getColorTextureView() != null;
+        naturalMotionBlur$insideBlitSkyPass = true;
+        try (RenderPass skyPass = RenderSystem.getDevice()
+                .createCommandEncoder()
+                .createRenderPass(
+                        () -> "NaturalMotionBlur / Sky blit",
+                        RenderPassLayouts.COLOR_DEPTH,
+                        mainTarget.getColorTextureView(),
+                        Optional.empty(),
+                        mainTarget.getDepthTextureView(),
+                        OptionalDouble.empty())) {
+            RenderSystem.bindDefaultUniforms(skyPass);
+            blitSky(skyPass, nearestSampler);
+        } finally {
+            naturalMotionBlur$insideBlitSkyPass = false;
+        }
+        ci.cancel();
+    }
+
     @Inject(method = "executeClassicTransparency", at = @At("HEAD"), cancellable = true)
     private void naturalMotionBlur$continueClassicTransparencyAfterSplit(
             ChunkSectionsToRender chunkSectionsToRender,
+            ImprovedFogTextures improvedFogTextures,
             FeatureRenderDispatcher.PreparedFrame featureFrame,
             RenderPass closedTerrainPass,
+            boolean hasWaterMask,
             CallbackInfo ci) {
 
         if (!naturalMotionBlur$mainPassSplit
@@ -199,13 +243,15 @@ public class MixinLevelRenderer {
                     .createCommandEncoder()
                     .createRenderPass(
                             () -> "NaturalMotionBlur / Classic transparency",
+                            RenderPassLayouts.COLOR_DEPTH,
                             mainTarget.getColorTextureView(),
                             Optional.empty(),
                             mainTarget.getDepthTextureView(),
                             OptionalDouble.empty())) {
                 RenderSystem.bindDefaultUniforms(transparencyPass);
                 executeClassicTransparency(
-                        chunkSectionsToRender, featureFrame, transparencyPass);
+                        chunkSectionsToRender, improvedFogTextures,
+                        featureFrame, transparencyPass, hasWaterMask);
             }
         } finally {
             naturalMotionBlur$insideClassicTransparencyReplacement = false;
@@ -219,8 +265,7 @@ public class MixinLevelRenderer {
     private void naturalMotionBlur$onRenderLevelTail(
             GraphicsResourceAllocator resourceAllocator,
             boolean renderOutline, CameraRenderState cameraState,
-            GpuBufferSlice terrainFog, Vector4f fogColor,
-            boolean shouldRenderSky, boolean consistentDepthRequired, CallbackInfo ci) {
+            GpuBufferSlice terrainFog, boolean consistentDepthRequired, CallbackInfo ci) {
         ConfigEntries config = ConfigManager.getConfig();
         boolean specialSingleBlur = naturalMotionBlur$shouldUseSpecialSingleBlur();
 
